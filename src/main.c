@@ -54,7 +54,7 @@
 #define MAX_MANUF  128
 
 
-#define MODEL(n) (1 << n)
+#define MODEL(n) (1u << (n))
 #define MODELS_ALL (0xffffffff)
 
 #define ITEM_VID   0x3701
@@ -68,6 +68,10 @@
 
 #define CP2102N_READ_CONFIG  0x000e
 #define CP2102N_WRITE_CONFIG 0x370f
+
+#define PARTNUM_CP2102N_QFN28 0x20
+#define PARTNUM_CP2102N_QFN24 0x21
+#define PARTNUM_CP2102N_QFN20 0x22
 
 /* Config structore for 2102n devices is from
    https://www.silabs.com/documents/public/application-notes/AN978-cp210x-usb-to-uart-api-specification.pdf 
@@ -359,6 +363,35 @@ static int cp2102n_write_config (libusb_device_handle *cp210x, struct cp2102n_co
   return ret;
 }
 
+static bool is_cp2102n (uint8_t model)
+{
+  return model >= PARTNUM_CP2102N_QFN28 && model <= PARTNUM_CP2102N_QFN20;
+}
+
+static const char *model_name (uint8_t model)
+{
+  static char s[8];
+  switch (model)
+  {
+    case PARTNUM_CP2102N_QFN28: return "2N QFN28";
+    case PARTNUM_CP2102N_QFN24: return "2N QFN24";
+    case PARTNUM_CP2102N_QFN20: return "2N QFN20";
+  }
+  if (model < 10)
+    snprintf (s, sizeof (s), "%u", model);
+  else
+    snprintf (s, sizeof (s), "? (%02x)", model);
+  return s;
+}
+
+static bool model_matches (uint32_t on_model, uint8_t model)
+{
+  if (on_model == MODELS_ALL)
+    return true;
+  // Part numbers go above 31 (CP2102N), which MODEL() can't shift to
+  return model < 32 && (on_model & MODEL (model));
+}
+
 static const config_param_t cfg_items[] =
 {
   // Note: model entry must be first
@@ -406,7 +439,7 @@ static void print_cp210x_cfg (libusb_device_handle *cp210x)
   {
     const config_param_t *item = &cfg_items[i];
     uint8_t buffer[256] = { 0, };
-    if (!(i == 0 || (item->on_model & MODEL(model))))
+    if (!(i == 0 || model_matches (item->on_model, model)))
       continue;
     int ret =
       item->get (cp210x, item->value, buffer, sizeof (buffer));
@@ -421,23 +454,12 @@ static void print_cp210x_cfg (libusb_device_handle *cp210x)
        {
          case CFG_INT8:
            if (i == 0)
+           {
              model = (uint8_t)buffer[0];
-           switch (model) {
-             case 32:
-               printf (item->fmtstr, "2N QFN28");
-               break;
-             case 33:
-               printf (item->fmtstr, "2N QFN24");
-               break;
-             case 34:
-               printf (item->fmtstr, "2N QFN20");
-               break;
-             default: {
-              char s[2] = { '0' + model, '\0' };
-              printf (item->fmtstr, s);
-             }
-             break;
+             printf (item->fmtstr, model_name (model));
            }
+           else
+             printf (item->fmtstr, (unsigned)buffer[0] + item->value_offs);
            break;
          case CFG_INT16:
            printf (item->fmtstr, ((uint16_t)buffer[0] << 8) | buffer[1]);
@@ -449,7 +471,7 @@ static void print_cp210x_cfg (libusb_device_handle *cp210x)
      }
   }
 
-  if (model >= 32)
+  if (is_cp2102n (model))
   {
     struct cp2102n_config cfg;
     int ret = cp2102n_read_config (cp210x, &cfg);
@@ -770,7 +792,7 @@ int main (int argc, char *argv[])
   if (ret < 0)
     usb_err_out("failed to read model", ret, 6);
 
-  if (model >= 32) {
+  if (is_cp2102n (model)) {
     struct cp2102n_config cfg;
 
     ret = cp2102n_read_config(cp210x, &cfg);
