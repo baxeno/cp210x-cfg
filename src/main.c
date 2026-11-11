@@ -792,7 +792,23 @@ int main (int argc, char *argv[])
   if (ret < 0)
     usb_err_out("failed to read model", ret, 6);
 
-  if (is_cp2102n (model)) {
+  // Refuse unsupported options before anything is written, as the older
+  // chips can only be programmed once
+  bool cp2102n = is_cp2102n (model);
+  if (cp2102n && (set_flush || set_mode))
+  {
+    fprintf (stderr, "error: -F and -M are not supported on CP2102N\n");
+    exitcode = 13;
+    goto out;
+  }
+  if (!cp2102n && (set_manuf || set_serial_int))
+  {
+    fprintf (stderr, "error: -C and -t are only supported on CP2102N\n");
+    exitcode = 13;
+    goto out;
+  }
+
+  if (cp2102n) {
     struct cp2102n_config cfg;
 
     ret = cp2102n_read_config(cp210x, &cfg);
