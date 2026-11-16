@@ -885,5 +885,7 @@ out:
     libusb_close (cp210x);
   if (usb)
     libusb_exit (usb);
-  return exitcode;
+  // Only the low 8 bits reach the shell, which would turn the name (256)
+  // and serial (512) failure bits into a successful exit
+  return exitcode > 255 ? 255 : exitcode;
 }
