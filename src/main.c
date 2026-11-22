@@ -827,8 +827,6 @@ int main (int argc, char *argv[])
       valid &= cp2102n_set_name (&cfg, new_name);
     if (set_serial)
       valid &= cp2102n_set_serial (&cfg, new_serial);
-    if (set_serial)
-      valid &= cp2102n_set_serial (&cfg, new_serial);
     if (set_manuf)
       valid &= cp2102n_set_manuf (&cfg, new_manuf);
     if (set_serial_int)
