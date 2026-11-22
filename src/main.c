@@ -839,6 +839,10 @@ int main (int argc, char *argv[])
       goto out;
     }
 
+    if (set_serial && cfg.useInternalSerial)
+      fprintf (stderr, "warning: the device reports its internal serial, "
+        "add -t 0 to use the programmed one\n");
+
     if (set_vid || set_pid || set_name || set_serial || set_manuf || set_serial_int) {
       ret = cp2102n_write_config(cp210x, &cfg);
       if (ret < 0)
