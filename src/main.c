@@ -810,6 +810,7 @@ int main (int argc, char *argv[])
     goto out;
   }
 
+  bool programmed = false;
   if (cp2102n) {
     struct cp2102n_config cfg;
 
@@ -862,6 +863,7 @@ int main (int argc, char *argv[])
 
       printf ("New config written and verified:\n");
       print_cp2102n_cfg (&written);
+      programmed = true;
     }
   }
   else {
@@ -877,9 +879,10 @@ int main (int argc, char *argv[])
       exitcode += cp210x_set_name (cp210x, new_name) ? 0 : 256;
     if (set_serial)
       exitcode += cp210x_set_serial (cp210x, new_serial) ? 0 : 512;
+    programmed = set_vid || set_pid || set_flush || set_mode || set_name || set_serial;
   }
 
-  if (set_vid || set_pid || set_flush || set_mode || set_name || set_serial) {
+  if (programmed) {
     cp210x_reset (cp210x);
     printf("IMPORTANT: Device needs to be replugged for some changes to take effect!\n");
   }
