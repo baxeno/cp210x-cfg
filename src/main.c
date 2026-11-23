@@ -414,9 +414,14 @@ static const config_param_t cfg_items[] =
 static void print_descriptor_string (const char *fmtstr, const uint8_t *desc, size_t desclen)
 {
   char str[128] = { 0, };
-  size_t len = desc[0] < desclen ? desc[0] : desclen;
-  for (size_t i = 2, o = 0; i + 1 < len && o < sizeof (str) - 1; i += 2)
-    str[o++] = desc[i+1] ? '?' : (char)desc[i];
+  // Never programmed descriptors are left as erased flash (0xff)
+  if (desc[0] < 2 || desc[0] > desclen || desc[1] != 0x03)
+    strcpy (str, "(not set)");
+  else
+  {
+    for (size_t i = 2, o = 0; i + 1 < desc[0] && o < sizeof (str) - 1; i += 2)
+      str[o++] = desc[i+1] ? '?' : (char)desc[i];
+  }
   printf (fmtstr, str);
 }
 
