@@ -48,6 +48,7 @@
 
 #define CP210X_CFG 0xff
 #define TIMEOUT_MS 500
+#define CFG_WRITE_TIMEOUT_MS 5000
 // Max descriptor lengths (bLength), including the 2 byte header
 #define MAX_SERIAL 128
 #define MAX_NAME   255
@@ -327,7 +328,7 @@ static int cp2102n_read_config (libusb_device_handle *cp210x, struct cp2102n_con
   int ret = libusb_control_transfer (cp210x,
     LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
     CP210X_CFG, CP2102N_READ_CONFIG, 0,
-    (uint8_t *)cfg, sizeof (*cfg), 0);
+    (uint8_t *)cfg, sizeof (*cfg), TIMEOUT_MS);
   if (ret < 0)
     return ret;
   if ((unsigned)ret != sizeof (*cfg))
@@ -353,7 +354,7 @@ static int cp2102n_write_config (libusb_device_handle *cp210x, struct cp2102n_co
   int ret = libusb_control_transfer (cp210x,
     LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
     CP210X_CFG, CP2102N_WRITE_CONFIG, 0,
-    (uint8_t *)cfg, sizeof (*cfg), 0);
+    (uint8_t *)cfg, sizeof (*cfg), CFG_WRITE_TIMEOUT_MS);
   if (ret >= 0 && (unsigned)ret != sizeof (*cfg))
   {
     fprintf (stderr, "error: short config write, sent %d of %zu bytes\n",
