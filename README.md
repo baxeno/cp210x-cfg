@@ -42,11 +42,12 @@ Newer chips like the CP2102N can be reprogrammed indefinitely.
 $ ./cp210x-cfg -h
 Syntax:
 cp210x-cfg [-h ] |
-           [-m vid:pid] [-d bus:dev]
+           [-v] [-m vid:pid] [-d bus:dev]
            [ -l | [-V vid] [-P pid] [-F flush] [-M mode] [-N name] [-C manufacturer]
                   [-S serial] [-t 0/1]]
 
   -h            This help
+  -v            Verbose USB and config diagnostics on stderr
   -m vid:pid    Find and use first device with vid:pid
   -d bus:dev    Find and use device at bus:dev
   -l            List all CP210x devices connected
@@ -76,3 +77,17 @@ Flush buffers: 33
 SCI/ECI mode: 0000
 
 ```
+
+## Verbose diagnostics
+
+Use `-v` to log device selection, libusb version, kernel driver status, USB
+control request parameters, transfer results and elapsed wall-clock time,
+reset results, and complete transferred payloads with hexadecimal offsets.
+CP2102N logs also include config metadata, stored/computed checksums, requested
+byte changes, and every verification mismatch with its config field and original
+value. This distinguishes unchanged flash contents from unexpected changes in
+other fields. Short reads dump only the returned bytes; failed reads do not dump
+an unreceived buffer. Normal output and exit codes are unchanged without `-v`.
+
+Verbose mode adds no write, retry, delay, detach, or reset operations. The log
+includes complete config contents, including programmed strings and serials.

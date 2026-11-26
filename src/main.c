@@ -40,6 +40,8 @@
 #include <arpa/inet.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdarg.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -75,7 +77,7 @@
 #define PARTNUM_CP2102N_QFN20 0x22
 
 /* Config structore for 2102n devices is from
-   https://www.silabs.com/documents/public/application-notes/AN978-cp210x-usb-to-uart-api-specification.pdf 
+   https://www.silabs.com/documents/public/application-notes/AN978-cp210x-usb-to-uart-api-specification.pdf
 */
 struct cp2102n_deviceDesc {
     uint8_t    bLength;
@@ -232,9 +234,68 @@ typedef struct
 } config_param_t;
 
 
+// Verbose diagnostics are kept on stderr so normal output stays scriptable.
+static bool verbose = false;
+static unsigned transfer_number = 0;
+
+static void debug (const char *fmt, ...)
+{
+  if (!verbose)
+    return;
+  va_list args;
+  va_start (args, fmt);
+  fprintf (stderr, "debug: ");
+  vfprintf (stderr, fmt, args);
+  va_end (args);
+}
+
+static void debug_dump (const char *label, const uint8_t *data, size_t len)
+{
+  if (!verbose)
+    return;
+  debug ("%s: %zu bytes (hex offsets)\n", label, len);
+  for (size_t i = 0; i < len; i += 16)
+  {
+    fprintf (stderr, "debug: %04zx:", i);
+    for (size_t j = i; j < len && j < i + 16; ++j)
+      fprintf (stderr, " %02x", data[j]);
+    fputc ('\n', stderr);
+  }
+}
+
+// Log the exact setup packet and only the bytes actually returned for IN.
+// No retries or extra transfers: preserve the programming sequence.
+static int control_transfer (libusb_device_handle *dev, uint8_t type,
+  uint8_t request, uint16_t value, uint16_t index, unsigned char *data,
+  uint16_t length, unsigned timeout)
+{
+  if (!verbose)
+    return libusb_control_transfer (dev, type, request, value, index, data, length, timeout);
+  unsigned number = ++transfer_number;
+  bool input = type & LIBUSB_ENDPOINT_IN;
+  debug ("USB #%u %s bmRequestType=0x%02x bRequest=0x%02x "
+    "wValue=0x%04x wIndex=0x%04x wLength=%u timeout=%u ms\n",
+    number, input ? "IN" : "OUT", type, request, value, index, length, timeout);
+  if (!input)
+    debug_dump ("USB OUT payload", data, length);
+  struct timespec start, end;
+  bool timed = timespec_get (&start, TIME_UTC) == TIME_UTC;
+  int ret = libusb_control_transfer (dev, type, request, value, index, data, length, timeout);
+  timed = (timespec_get (&end, TIME_UTC) == TIME_UTC) && timed;
+  debug ("USB #%u result=%d (%s), requested=%u bytes\n", number, ret,
+    ret < 0 ? libusb_strerror (ret) : "success", length);
+  if (timed)
+    debug ("USB #%u elapsed=%.3f ms (wall clock)\n", number,
+      (double)(end.tv_sec - start.tv_sec) * 1000.0 +
+      (double)(end.tv_nsec - start.tv_nsec) / 1000000.0);
+  if (input && ret > 0)
+    debug_dump ("USB IN payload", data, (unsigned)ret < length ? (unsigned)ret : length);
+  return ret;
+}
+
 static int read_vendor (libusb_device_handle *cp210x, uint16_t item, uint8_t *buffer, unsigned buflen)
 {
-  return libusb_control_transfer (cp210x,
+  return control_transfer (cp210x,
     LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
     CP210X_CFG, item, 0, buffer, buflen, TIMEOUT_MS);
 }
@@ -319,13 +380,81 @@ static uint16_t cp2102n_checksum (const struct cp2102n_config *cfg)
   return fletcher16 ((const uint8_t *)cfg, sizeof (*cfg) - CP2102N_CHECKSUM_LEN);
 }
 
+static void debug_config (const char *label, const struct cp2102n_config *cfg)
+{
+  if (!verbose)
+    return;
+  debug ("%s: configSize=0x%04x version=0x%02x bootloader=0x%02x "
+    "enableConfigUpdate=0x%02x VID:PID=%04x:%04x internalSerial=0x%02x "
+    "checksum stored=0x%04x computed=0x%04x\n", label,
+    get_le16 (&cfg->configSize), cfg->configVersion, cfg->enableBootloader,
+    cfg->enableConfigUpdate, get_le16 (&cfg->deviceDesc.set_ids_VID),
+    get_le16 (&cfg->deviceDesc.set_ids_PID), cfg->useInternalSerial,
+    ntohs (cfg->fletcherChecksum), cp2102n_checksum (cfg));
+}
+
+// Identify every differing byte, including reserved fields and checksum.
+static const char *config_field (size_t offset)
+{
+#define FIELD(member) \
+  if (offset - offsetof (struct cp2102n_config, member) < \
+      sizeof (((struct cp2102n_config *)0)->member)) return #member
+  FIELD (deviceDesc.set_ids_VID);
+  FIELD (deviceDesc.set_ids_PID);
+  FIELD (configSize);
+  FIELD (configVersion);
+  FIELD (enableBootloader);
+  FIELD (enableConfigUpdate);
+  FIELD (deviceDesc);
+  FIELD (configDesc);
+  FIELD (interfaceDesc);
+  FIELD (bulkOut);
+  FIELD (bulkIn);
+  FIELD (langDesc);
+  FIELD (mfrDesc);
+  FIELD (prodDesc);
+  FIELD (useInternalSerial);
+  FIELD (serDesc);
+  FIELD (portSettings);
+  FIELD (commProp);
+  FIELD (rs485Setup);
+  FIELD (rs485Hold);
+  FIELD (flowOn);
+  FIELD (flowOff);
+  FIELD (clockDivider);
+  FIELD (fletcherChecksum);
+#undef FIELD
+  return "unknown";
+}
+
+static void debug_diff (const char *label, const struct cp2102n_config *expected,
+  const struct cp2102n_config *actual, const struct cp2102n_config *original)
+{
+  if (!verbose)
+    return;
+  const uint8_t *a = (const uint8_t *)expected;
+  const uint8_t *b = (const uint8_t *)actual;
+  const uint8_t *old = (const uint8_t *)original;
+  size_t count = 0;
+  debug ("%s (hex offsets, expected -> actual, original)\n", label);
+  for (size_t i = 0; i < sizeof (*expected); ++i)
+    if (a[i] != b[i])
+    {
+      debug ("offset 0x%04zx (%s): %02x -> %02x, original=%02x%s\n",
+        i, config_field (i), a[i], b[i], old[i],
+        b[i] == old[i] ? " (matches original)" : "");
+      ++count;
+    }
+  debug ("%s: %zu differing bytes of %zu\n", label, count, sizeof (*expected));
+}
+
 // Reads the whole config block, and rejects it unless it is complete and
 // its checksum is valid, so a bad read can never be written back.
 static int cp2102n_read_config (libusb_device_handle *cp210x, struct cp2102n_config *cfg)
 {
   memset (cfg, 0, sizeof (*cfg));
 
-  int ret = libusb_control_transfer (cp210x,
+  int ret = control_transfer (cp210x,
     LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
     CP210X_CFG, CP2102N_READ_CONFIG, 0,
     (uint8_t *)cfg, sizeof (*cfg), TIMEOUT_MS);
@@ -337,6 +466,7 @@ static int cp2102n_read_config (libusb_device_handle *cp210x, struct cp2102n_con
       ret, sizeof (*cfg));
     return LIBUSB_ERROR_IO;
   }
+  debug_config ("Read config", cfg);
   // checksum is stored big endian
   if (ntohs (cfg->fletcherChecksum) != cp2102n_checksum (cfg))
   {
@@ -350,8 +480,9 @@ static int cp2102n_write_config (libusb_device_handle *cp210x, struct cp2102n_co
 {
   // checksum must be in big endian
   cfg->fletcherChecksum = htons (cp2102n_checksum (cfg));
+  debug_config ("Writing config", cfg);
 
-  int ret = libusb_control_transfer (cp210x,
+  int ret = control_transfer (cp210x,
     LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
     CP210X_CFG, CP2102N_WRITE_CONFIG, 0,
     (uint8_t *)cfg, sizeof (*cfg), CFG_WRITE_TIMEOUT_MS);
@@ -495,7 +626,7 @@ static void print_cp210x_cfg (libusb_device_handle *cp210x)
 
 static bool cp210x_set_cfg (libusb_device_handle *cp210x, uint16_t itemno, uint16_t index, uint8_t *data, uint16_t len)
 {
-  int ret = libusb_control_transfer (cp210x,
+  int ret = control_transfer (cp210x,
     LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
     CP210X_CFG, itemno, index, data, len, TIMEOUT_MS);
     if (ret < 0)
@@ -602,7 +733,11 @@ static bool cp2102n_set_manuf (struct cp2102n_config *cfg, const char *manuf)
 
 static bool cp210x_reset (libusb_device_handle *cp210x)
 {
-  return libusb_reset_device (cp210x) == 0;
+  debug ("Resetting USB device after programming\n");
+  int ret = libusb_reset_device (cp210x);
+  debug ("USB reset result=%d (%s)\n", ret,
+    ret < 0 ? libusb_strerror (ret) : "success");
+  return ret == 0;
 }
 
 
@@ -621,11 +756,12 @@ void syntax (void)
   fprintf (stderr,
 "Syntax:\n"
 "cp210x-cfg [-h ] |\n"
-"           [-m vid:pid] [-d bus:dev]\n"
+"           [-v] [-m vid:pid] [-d bus:dev]\n"
 "           [ -l | [-V vid] [-P pid] [-F flush] [-M mode] [-N name] [-C manufacturer]\n"
 "                  [-S serial] [-t 0/1]]\n"
 "\n"
 "  -h            This help\n"
+"  -v            Verbose USB and config diagnostics on stderr\n"
 "  -m vid:pid    Find and use first device with vid:pid\n"
 "  -d bus:dev    Find and use device at bus:dev\n"
 "  -l            List all CP210x devices connected\n"
@@ -641,7 +777,7 @@ void syntax (void)
 "Unless the -d option is used, the first found CP210x device is used.\n"
 "If no programming options are used, the current values are printed.\n"
 "\n"
-  ); 
+  );
 }
 
 
@@ -683,10 +819,11 @@ int main (int argc, char *argv[])
   int exitcode = 0;
 
   int opt;
-  while ((opt = getopt (argc, argv, "rhld:m:V:P:F:M:N:S:t:C:")) != -1)
+  while ((opt = getopt (argc, argv, "rvhld:m:V:P:F:M:N:S:t:C:")) != -1)
   {
     switch (opt)
     {
+      case 'v': verbose = true; break;
       case 'h': syntax (); return 0;
       case 'l': want_list = true; break;
       case 'd':
@@ -733,6 +870,14 @@ int main (int argc, char *argv[])
   libusb_device_handle *cp210x = 0;
   struct libusb_device_descriptor desc;
 
+  if (verbose)
+    setvbuf (stdout, NULL, _IONBF, 0);
+  if (verbose)
+  {
+    const struct libusb_version *version = libusb_get_version ();
+    debug ("libusb %u.%u.%u.%u\n", version->major, version->minor,
+      version->micro, version->nano);
+  }
   int ret = libusb_init (&usb);
   if (ret != 0)
     usb_err_out ("Failed to open libusb", ret, 1);
@@ -755,7 +900,12 @@ int main (int argc, char *argv[])
         (!want_vid_pid && !want_bus_dev &&
          recognised_cp210x_dev (desc.idVendor, desc.idProduct)))
     {
+      debug ("Selected %04x:%04x bus=%03d dev=%03d bcdDevice=%04x "
+        "descriptor indexes manufacturer=%u product=%u serial=%u\n",
+        vid, pid, bus, dev, desc.bcdDevice, desc.iManufacturer,
+        desc.iProduct, desc.iSerialNumber);
       ret = libusb_open (devices[i], &cp210x);
+      debug ("USB open result=%d\n", ret);
       if (ret != 0)
         usb_err_out ("Failed to open device", ret, 4);
 
@@ -789,15 +939,21 @@ int main (int argc, char *argv[])
     goto out;
   }
 
-  libusb_set_auto_detach_kernel_driver (cp210x, 1);
+  ret = libusb_set_auto_detach_kernel_driver (cp210x, 1);
+  debug ("Auto-detach kernel driver result=%d\n", ret);
+  if (verbose)
+    debug ("Kernel driver active on interface 0: %d\n",
+      libusb_kernel_driver_active (cp210x, 0));
 
   uint8_t model;
-  
+
   print_cp210x_cfg (cp210x);
 
   ret = read_vendor(cp210x, ITEM_MODEL, &model, 1);
   if (ret < 0)
     usb_err_out("failed to read model", ret, 6);
+
+  debug ("Programming part number=0x%02x (CP210%s)\n", model, model_name (model));
 
   // Refuse unsupported options before anything is written, as the older
   // chips can only be programmed once
@@ -822,6 +978,9 @@ int main (int argc, char *argv[])
     ret = cp2102n_read_config(cp210x, &cfg);
     if (ret < 0)
       usb_err_out("failed to read config", ret, 7);
+
+    struct cp2102n_config original = cfg;
+    debug_config ("Original config", &original);
 
     // All changes go into a single config block, so none of them are
     // written unless all of them are valid
@@ -851,6 +1010,7 @@ int main (int argc, char *argv[])
         "add -t 0 to use the programmed one\n");
 
     if (set_vid || set_pid || set_name || set_serial || set_manuf || set_serial_int) {
+      debug_diff ("Requested changes (before checksum update)", &original, &cfg, &original);
       ret = cp2102n_write_config(cp210x, &cfg);
       if (ret < 0)
         usb_err_out("failed to write config", ret, 8);
@@ -859,6 +1019,8 @@ int main (int argc, char *argv[])
       ret = cp2102n_read_config (cp210x, &written);
       if (ret < 0)
         usb_err_out ("failed to read back config", ret, 9);
+      debug_config ("Read-back config", &written);
+      debug_diff ("Write verification", &cfg, &written, &original);
       if (memcmp (&written, &cfg, sizeof (cfg)) != 0)
       {
         fprintf (stderr, "error: config read back differs from what was written\n");
@@ -899,5 +1061,6 @@ out:
     libusb_exit (usb);
   // Only the low 8 bits reach the shell, which would turn the name (256)
   // and serial (512) failure bits into a successful exit
+  debug ("Exit status=%d\n", exitcode > 255 ? 255 : exitcode);
   return exitcode > 255 ? 255 : exitcode;
 }
