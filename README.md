@@ -29,16 +29,19 @@ Suffice to say that I've got a couple of modules which have a VID/PID of 0000:00
 If you happen to screw up the VID/PID anyway, in Linux you can sort-of work around it by registering the
 new VID/PID combo with the cp210x driver like so:
 
-```
+```bash
 echo 0000 0000 | sudo tee /sys/bus/usb-serial/drivers/cp210x/new_id
 ```
+
 Consider yourself forewarned, and forearmed.
 
 Newer chips like the CP2102N can be reprogrammed indefinitely.
 
 ## Examples
-####Showing the built-in help message (may differ from below)
-```
+
+### Showing the built-in help message
+
+```bash
 $ ./cp210x-cfg -h
 Syntax:
 cp210x-cfg [-h ] |
@@ -64,8 +67,9 @@ Unless the -d option is used, the first found CP210x device is used.
 If no programming options are used, the current values are printed.
 ```
 
-#### Switching a CP2105 into modem mode
-```
+### Switching a CP2105 into modem mode
+
+```bash
 $ sudo ./cp210x-cfg -d 4.113 -M 0
 ID 10c4:ea70 @ bus 004, dev 113: CP2105 Dual USB to UART Bridge Controller
 Model: CP2105
@@ -75,7 +79,6 @@ Name: CP2105 Dual USB to UART Bridge Controller
 Serial: 007079CC
 Flush buffers: 33
 SCI/ECI mode: 0000
-
 ```
 
 ## Verbose diagnostics
