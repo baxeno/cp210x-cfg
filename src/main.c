@@ -583,34 +583,33 @@ static void print_cp210x_cfg (libusb_device_handle *cp210x)
     uint8_t buffer[256] = { 0, };
     if (!(i == 0 || model_matches (item->on_model, model)))
       continue;
-    int ret =
-      item->get (cp210x, item->value, buffer, sizeof (buffer));
+    int ret = item->get (cp210x, item->value, buffer, sizeof (buffer));
     if (ret < 0)
       fprintf (stderr, "error: failed to read cfg item %04x: %s\n",
         item->value, libusb_strerror (ret));
-     else
-     {
-       unsigned uret = (unsigned)ret;
-       buffer[uret < sizeof (buffer) ? uret : sizeof (buffer) -1] = 0;
-       switch (item->type)
-       {
-         case CFG_INT8:
-           if (i == 0)
-           {
-             model = (uint8_t)buffer[0];
-             printf (item->fmtstr, model_name (model));
-           }
-           else
-             printf (item->fmtstr, (unsigned)buffer[0] + item->value_offs);
-           break;
-         case CFG_INT16:
-           printf (item->fmtstr, ((uint16_t)buffer[0] << 8) | buffer[1]);
-           break;
-         case CFG_STR:
-           printf (item->fmtstr, buffer);
-           break;
-       }
-     }
+    else
+    {
+      unsigned uret = (unsigned)ret;
+      buffer[uret < sizeof (buffer) ? uret : sizeof (buffer) -1] = 0;
+      switch (item->type)
+      {
+        case CFG_INT8:
+          if (i == 0)
+          {
+            model = (uint8_t)buffer[0];
+            printf (item->fmtstr, model_name (model));
+          }
+          else
+            printf (item->fmtstr, (unsigned)buffer[0] + item->value_offs);
+          break;
+        case CFG_INT16:
+          printf (item->fmtstr, ((uint16_t)buffer[0] << 8) | buffer[1]);
+          break;
+        case CFG_STR:
+          printf (item->fmtstr, buffer);
+          break;
+      }
+    }
   }
 
   if (is_cp2102n (model))
