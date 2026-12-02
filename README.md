@@ -91,3 +91,8 @@ an unreceived buffer. Normal output and exit codes are unchanged without `-v`.
 
 Verbose mode adds no write, retry, delay, detach, or reset operations. The log
 includes complete config contents, including programmed strings and serials.
+
+Programming is refused when another process has the selected CP210x serial
+device open. The check happens before the first programming request and reports
+the tty, PID, and process name. Listing devices and reading their configuration
+do not require exclusive access.

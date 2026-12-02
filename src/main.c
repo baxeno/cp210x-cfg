@@ -37,10 +37,15 @@
 // hence this rewrite.
 
 #include <libusb-1.0/libusb.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
 #include <arpa/inet.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -751,6 +756,115 @@ static bool recognised_cp210x_dev (uint16_t vid, uint16_t pid)
   return false;
 }
 
+static bool decimal_name (const char *name)
+{
+  if (!*name)
+    return false;
+  for (; *name; ++name)
+    if (!isdigit ((unsigned char)*name))
+      return false;
+  return true;
+}
+
+static bool read_unsigned_file (const char *path, unsigned *value)
+{
+  FILE *file = fopen (path, "r");
+  if (!file)
+    return false;
+  bool ok = fscanf (file, "%u", value) == 1;
+  fclose (file);
+  return ok;
+}
+
+// Find the tty created by the kernel driver for this USB device. The tty's
+// sysfs parent is the USB interface, and its grandparent has busnum/devnum.
+static bool find_usb_tty (libusb_device_handle *cp210x, char path[PATH_MAX],
+  dev_t *rdev)
+{
+  libusb_device *device = libusb_get_device (cp210x);
+  unsigned wanted_bus = libusb_get_bus_number (device);
+  unsigned wanted_dev = libusb_get_device_address (device);
+  DIR *ttys = opendir ("/sys/class/tty");
+  if (!ttys)
+  {
+    debug ("Cannot inspect /sys/class/tty: %s\n", strerror (errno));
+    return false;
+  }
+
+  bool found = false;
+  struct dirent *entry;
+  while ((entry = readdir (ttys)))
+  {
+    char sysfs[PATH_MAX];
+    unsigned bus, dev;
+    if (snprintf (sysfs, sizeof (sysfs),
+          "/sys/class/tty/%s/device/../../busnum", entry->d_name) >=
+        (int)sizeof (sysfs) || !read_unsigned_file (sysfs, &bus) ||
+        snprintf (sysfs, sizeof (sysfs),
+          "/sys/class/tty/%s/device/../../devnum", entry->d_name) >=
+        (int)sizeof (sysfs) || !read_unsigned_file (sysfs, &dev) ||
+        bus != wanted_bus || dev != wanted_dev ||
+        snprintf (path, PATH_MAX, "/dev/%s", entry->d_name) >= PATH_MAX)
+      continue;
+    struct stat st;
+    if (stat (path, &st) == 0 && S_ISCHR (st.st_mode))
+    {
+      *rdev = st.st_rdev;
+      found = true;
+      break;
+    }
+  }
+  closedir (ttys);
+  return found;
+}
+
+static bool process_using_device (dev_t rdev, pid_t *pid, char *comm,
+  size_t commlen)
+{
+  DIR *processes = opendir ("/proc");
+  if (!processes)
+    return false;
+  bool found = false;
+  struct dirent *process;
+  while (!found && (process = readdir (processes)))
+  {
+    if (!decimal_name (process->d_name) || atoi (process->d_name) == getpid ())
+      continue;
+    char path[PATH_MAX];
+    if (snprintf (path, sizeof (path), "/proc/%s/fd", process->d_name) >=
+        (int)sizeof (path))
+      continue;
+    DIR *fds = opendir (path);
+    if (!fds)
+      continue;
+    struct dirent *fd;
+    while ((fd = readdir (fds)))
+    {
+      if (!decimal_name (fd->d_name) ||
+          snprintf (path, sizeof (path), "/proc/%s/fd/%s",
+            process->d_name, fd->d_name) >= (int)sizeof (path))
+        continue;
+      struct stat st;
+      if (stat (path, &st) == 0 && S_ISCHR (st.st_mode) && st.st_rdev == rdev)
+      {
+        *pid = atoi (process->d_name);
+        snprintf (path, sizeof (path), "/proc/%s/comm", process->d_name);
+        FILE *file = fopen (path, "r");
+        if (!file || !fgets (comm, commlen, file))
+          snprintf (comm, commlen, "unknown");
+        if (file)
+          fclose (file);
+        comm[strcspn (comm, "\n")] = 0;
+        found = true;
+        break;
+      }
+    }
+    closedir (fds);
+  }
+  closedir (processes);
+  return found;
+}
+
 void syntax (void)
 {
   fprintf (stderr,
@@ -968,6 +1082,21 @@ int main (int argc, char *argv[])
   {
     fprintf (stderr, "error: -C and -t are only supported on CP2102N\n");
     exitcode = 13;
+    goto out;
+  }
+
+  bool wants_programming = set_vid || set_pid || set_flush || set_mode || set_name || set_serial || set_manuf || set_serial_int;
+  char tty[PATH_MAX];
+  dev_t tty_rdev;
+  pid_t owner;
+  char owner_comm[64];
+  if (wants_programming && find_usb_tty (cp210x, tty, &tty_rdev) &&
+      process_using_device (tty_rdev, &owner, owner_comm, sizeof (owner_comm)))
+  {
+    fprintf (stderr, "error: %s is in use by PID %ld (%s); "
+      "stop wirepas-sink.service before programming\n",
+      tty, (long)owner, owner_comm);
+    exitcode = 15;
     goto out;
   }
 
